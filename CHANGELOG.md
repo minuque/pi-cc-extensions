@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.24]
+
+### 修复 / Fixed
+
+- 底栏的 Git 统计不再刷新或锁定索引，与并行的 git 命令不再抢锁。（#111，by @Moraxyc）
+  Footer git stats no longer refresh or lock the index, so they stop fighting concurrent git commands. (#111, by @Moraxyc)
+- 全屏启用 ❯ 前缀后，点击输入框落在正确字符上，不再偏后两列。（#110，by @laoshu133）
+  With the ❯ prefix on in fullscreen, clicking in the prompt lands on the right character instead of two columns late. (#110, by @laoshu133)
+
 ## [1.0.23]
 
 ### 修复 / Fixed
