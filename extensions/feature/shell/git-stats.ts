@@ -62,7 +62,7 @@ export async function readGitStats(
 	signal?: AbortSignal,
 ): Promise<GitStats | undefined> {
 	const git = async (args: string[]) => {
-		const { stdout } = await execFileAsync("git", args, {
+		const { stdout } = await execFileAsync("git", ["--no-optional-locks", ...args], {
 			cwd,
 			timeout: 2000,
 			maxBuffer: 16 * 1024 * 1024,
@@ -89,7 +89,7 @@ export async function readGitStats(
 		// One comparison includes committed + staged + unstaged net changes,
 		// without double-counting edits that are later reverted. Untracked files are excluded.
 		const [numstat, statusOut] = await Promise.all([
-			git(["diff", "--numstat", base, "--"]),
+			git(["diff-index", "-M", "--numstat", base, "--"]),
 			git(["status", "--porcelain", "--branch"]).catch(() => ""),
 		]);
 		if (signal?.aborted) return undefined;
