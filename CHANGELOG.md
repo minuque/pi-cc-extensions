@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.25]
+
+### 修复 / Fixed
+
+- Web 宿主里切换会话不再反复弹出扩展错误。（#112，by @naivetoby）
+  Switching sessions in a web host no longer throws repeated extension errors. (#112, by @naivetoby)
+
 ## [1.0.24]
 
 ### 修复 / Fixed
