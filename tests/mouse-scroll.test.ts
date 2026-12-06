@@ -286,3 +286,12 @@ test("scroll button: dock shortcut follows the tui.altScreen.bottom binding", as
 	assert.equal(keyDisplayText("tui.altScreen.bottom"), "");
 	assert.deepEqual(dockRow(), ["[ ↓ Back to bottom ]"], "未绑定时与 Pi 一样省略快捷键");
 });
+
+// 未打过补丁的冻结 headless tui（如 pi-web 0.21+）上调用 restoreOfficialScrollToEnd 不得抛错。
+test("scroll button: restoreOfficialScrollToEnd is a no-op on frozen unpatched tui", () => {
+	const frozenTui = Object.freeze({
+		terminal: Object.freeze({ columns: 92, rows: 40, kittyProtocolActive: false }),
+		requestRender() {},
+	});
+	assert.doesNotThrow(() => restoreOfficialScrollToEnd(frozenTui));
+});
