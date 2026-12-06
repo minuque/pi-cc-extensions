@@ -134,9 +134,9 @@ export function disableOfficialScrollToEnd(tui: any): void {
 
 /** /ccstyle off 或 teardown 时还回官方 overlay。 */
 export function restoreOfficialScrollToEnd(tui: any): void {
-	if (!tui) return;
-	const original = tui[OFFICIAL_SCROLL_TO_END_KEY]?.original;
-	if (typeof original === "function") tui.scrollToEndIndicator = original;
+	const saved = tui?.[OFFICIAL_SCROLL_TO_END_KEY];
+	if (!saved) return;
+	if (typeof saved.original === "function") tui.scrollToEndIndicator = saved.original;
 	tui[OFFICIAL_SCROLL_TO_END_KEY] = undefined;
 }
 

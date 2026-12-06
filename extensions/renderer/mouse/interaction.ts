@@ -1124,14 +1124,17 @@ export function teardownToolMouseInteraction(
 	} catch {
 		// The UI context may already have been reset during /reload.
 	}
-	restoreToolMouseRenderPatch();
-	restoreFullscreenViewportInput(getToolMouseTui());
-	restoreOfficialScrollToEnd(getToolMouseTui());
-	resetScrollButtonState();
-	setToolMouseTui(null);
-	toolMouseUi = null;
-	patchRegistry.dispose(TOOL_MOUSE_OWNER_KEY, owner);
-	if (toolMouseInstallationOwner === owner) toolMouseInstallationOwner = null;
+	try {
+		restoreToolMouseRenderPatch();
+		restoreFullscreenViewportInput(getToolMouseTui());
+		restoreOfficialScrollToEnd(getToolMouseTui());
+	} finally {
+		resetScrollButtonState();
+		setToolMouseTui(null);
+		toolMouseUi = null;
+		patchRegistry.dispose(TOOL_MOUSE_OWNER_KEY, owner);
+		if (toolMouseInstallationOwner === owner) toolMouseInstallationOwner = null;
+	}
 }
 
 /** off 模式清理：清空 hover 与回到底部按钮状态（跨模块 rebind 统一经由此函数）。 */
