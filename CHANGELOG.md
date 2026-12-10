@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.26]
+
+### 修复 / Fixed
+
+- 底栏订阅标记只在订阅登录时显示，API Key 不再误带 `sub`。（#114，by @tonybro233）
+  Footer subscription mark now shows only for subscription sign-ins; API keys no longer carry a stray `sub`. (#114, by @tonybro233)
+- 修复 Pi 1.6.0 下工具渲染因懒挂载重入导致的栈溢出崩溃。（#107，by @nshekhawat）
+  Fixed a stack-overflow crash in tool rendering on Pi 1.6.0 caused by lazy-shell re-entry. (#107, by @nshekhawat)
+
 ## [1.0.25]
 
 ### 修复 / Fixed
