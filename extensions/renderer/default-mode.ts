@@ -76,6 +76,8 @@ type GlobalToolRenderPatch = {
 	renderPaint?: (width: number) => string[];
 	invalidatePaint?: () => void;
 	paintCache?: WeakMap<object, ToolPaintHit>;
+	/** 读 shell 属性可能触发上游懒挂载并回调 getRenderShell；重入时不再对齐 children。 */
+	shellGuard: WeakSet<object>;
 	/** 给渲染上下文补 result；卸下时还原。 */
 	originalGetRenderContext?: (...args: any[]) => any;
 	getRenderContext?: (this: any, ...args: any[]) => any;
@@ -100,6 +102,7 @@ function syncToolShell(component: any, shell: "default" | "self"): void {
 		.filter((index: number) => index >= 0);
 	const targetIndex = indexes[0];
 	// 构造期 getRenderShell 先于 Pi 挂载 shell；此处勿挂载，否则构造器会二次添加。
+	// 上游若把 shell 做成懒挂载的访问器，读属性会回调 getRenderShell，由调用方的重入守卫挡住。
 	if (targetIndex === undefined) return;
 	component.children[targetIndex] = target;
 	for (const index of indexes.sort((left: number, right: number) => right - left)) {
@@ -250,6 +253,7 @@ function installGlobalToolRendering(
 		originalInvalidate,
 		originalGetRenderContext,
 		paintCache: new WeakMap(),
+		shellGuard: new WeakSet(),
 	};
 
 	patch.installed = {
@@ -265,7 +269,13 @@ function installGlobalToolRendering(
 					? "default"
 					: "self"
 				: patch.downstream.getRenderShell.apply(this, args);
-			syncToolShell(this, shell);
+			if (patch.shellGuard.has(this)) return shell;
+			patch.shellGuard.add(this);
+			try {
+				syncToolShell(this, shell);
+			} finally {
+				patch.shellGuard.delete(this);
+			}
 			return shell;
 		},
 		getCallRenderer: function (this: any, ...args: any[]) {

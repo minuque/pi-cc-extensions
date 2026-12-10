@@ -145,6 +145,14 @@ export function contextChipFigures(
 	};
 }
 
+export function isUsingSubscription(
+	provider: string | undefined,
+	usingOAuth: boolean,
+	oauthIsSubscription: boolean | undefined,
+): boolean {
+	return provider === "kimi-coding" || (usingOAuth && oauthIsSubscription === true);
+}
+
 const GIT_REFRESH_INTERVAL_MS = 10_000;
 const USAGE_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 // 后台连接 MCP 服务器不会触发 footer 重绘，靠这个兜底轮询把芯片刷出来
@@ -573,7 +581,11 @@ const createCustomFooterFactory =
 
 			const usingSubscription =
 				!!model &&
-				["kimi-coding", "xai", "github-copilot", "openai"].includes(model.provider || "");
+				isUsingSubscription(
+					model.provider,
+					ctx.modelRegistry.isUsingOAuth(model),
+					ctx.modelRegistry.getProvider(model.provider)?.auth.oauth?.isSubscription,
+				);
 			const modelLabel = model
 				? model.id.includes("/")
 					? model.id

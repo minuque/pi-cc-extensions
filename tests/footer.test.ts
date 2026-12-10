@@ -16,6 +16,7 @@ import {
 	colorGitStatus,
 	footerGlyphs,
 	formatXaiFooterChip,
+	isUsingSubscription,
 	modelChip,
 	parseGitStats,
 } from "../extensions/feature/shell/footer.ts";
@@ -107,6 +108,124 @@ test("git status symbols take a color by role", () => {
 		"{error}={/}{warning}!{/}{success}\u21e1{/}{success}2{/}{error}\u21e3{/}{error}3{/}",
 	);
 	assert.equal(colorGitStatus(theme, "?"), "{muted}?{/}");
+});
+
+test("isUsingSubscription follows OAuth subscription metadata, not the provider name", () => {
+	assert.equal(isUsingSubscription("openai", true, true), true);
+	assert.equal(isUsingSubscription("openai", false, true), false);
+	assert.equal(isUsingSubscription("xai", false, true), false);
+	assert.equal(isUsingSubscription("anthropic", true, true), true);
+	assert.equal(isUsingSubscription("anthropic", true, false), false);
+	assert.equal(isUsingSubscription("anthropic", false, undefined), false);
+	assert.equal(isUsingSubscription("kimi-coding", false, undefined), true);
+	assert.equal(isUsingSubscription(undefined, false, undefined), false);
+});
+
+test("custom footer marks cost as subscription only for OAuth subscription auth", () => {
+	const previous = { ...config };
+	const renderLine = ({
+		provider,
+		usingOAuth,
+		oauthIsSubscription,
+		cost,
+	}: {
+		provider: string;
+		usingOAuth: boolean;
+		oauthIsSubscription?: boolean;
+		cost: number;
+	}) => {
+		let footer!: { render: (width: number) => string[]; dispose: () => void };
+		const ctx = {
+			cwd: process.cwd(),
+			hasUI: true,
+			model: { provider, id: "gpt-x", contextWindow: 200_000, reasoning: false },
+			thinkingLevel: "off",
+			getContextUsage: () => undefined,
+			modelRegistry: {
+				isUsingOAuth: () => usingOAuth,
+				getProvider: () => ({ auth: { oauth: { isSubscription: oauthIsSubscription } } }),
+			},
+			sessionManager: {
+				getBranch: () => [],
+				getEntries: () =>
+					cost > 0
+						? [
+								{
+									type: "message",
+									message: {
+										role: "assistant",
+										usage: { cost: { total: cost }, totalTokens: 10 },
+									},
+								},
+							]
+						: [],
+				getLeafId: () => null,
+				getSessionName: () => undefined,
+			},
+			ui: {
+				setFooter: (factory: (tui: unknown, theme: unknown, data: unknown) => typeof footer) => {
+					footer = factory(
+						{ requestRender: () => {} },
+						{
+							fg: (_color: string, text: string) => text,
+							getThinkingBorderColor: () => (text: string) => text,
+						},
+						{
+							getGitBranch: () => undefined,
+							getExtensionStatuses: () => new Map(),
+							onBranchChange: () => () => {},
+						},
+					);
+				},
+			},
+		};
+		applyCustomFooter(ctx as never);
+		try {
+			return footer.render(200).join("\n");
+		} finally {
+			footer.dispose();
+		}
+	};
+	try {
+		setConfig(normalizeConfig({ ...config, enableCustomFooter: true }));
+		const apiKey = renderLine({
+			provider: "openai",
+			usingOAuth: false,
+			oauthIsSubscription: true,
+			cost: 0.5,
+		});
+		assert.match(apiKey, /\$0\.50/);
+		assert.doesNotMatch(apiKey, /\bsub\b/);
+		const oauth = renderLine({
+			provider: "openai",
+			usingOAuth: true,
+			oauthIsSubscription: true,
+			cost: 0.5,
+		});
+		assert.match(oauth, /\$0\.50 sub/);
+		const nonSubscriptionOAuth = renderLine({
+			provider: "anthropic",
+			usingOAuth: true,
+			oauthIsSubscription: false,
+			cost: 0.5,
+		});
+		assert.doesNotMatch(nonSubscriptionOAuth, /\bsub\b/);
+		const kimiApiKey = renderLine({
+			provider: "kimi-coding",
+			usingOAuth: false,
+			cost: 0,
+		});
+		assert.match(kimiApiKey, /\$0\.00 sub/);
+		const freeApiKey = renderLine({
+			provider: "openai",
+			usingOAuth: false,
+			oauthIsSubscription: true,
+			cost: 0,
+		});
+		assert.doesNotMatch(freeApiKey, /\$0\.00/);
+	} finally {
+		setConfig(previous);
+	}
 });
 
 test("footerGlyphs drops Nerd Font icons when disabled", () => {
