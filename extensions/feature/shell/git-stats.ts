@@ -1,11 +1,100 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import type { FooterGitStatsMode } from "../../config/config.ts";
 
 export type GitStats = { add: number; del: number; status?: string };
 
-const execFileAsync = promisify(execFile);
+const GIT_TIMEOUT_MS = 2000;
+const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const BRANCH_BASE_REFS = ["refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"];
+
+async function killProcessTree(child: ChildProcess): Promise<void> {
+	const pid = child.pid;
+	if (pid === undefined) return;
+	if (process.platform === "win32") {
+		await new Promise<void>((resolve) => {
+			execFile(
+				"taskkill",
+				["/PID", String(pid), "/T", "/F"],
+				{ windowsHide: true, timeout: 5000 },
+				() => resolve(),
+			);
+		});
+		return;
+	}
+	try {
+		process.kill(-pid, "SIGKILL");
+	} catch {
+		try {
+			child.kill("SIGKILL");
+		} catch {}
+	}
+}
+
+export function runProcess(
+	file: string,
+	args: string[],
+	options: { cwd?: string; timeoutMs?: number; maxBuffer?: number; signal?: AbortSignal } = {},
+): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const { signal, timeoutMs, maxBuffer = MAX_OUTPUT_BYTES } = options;
+		if (signal?.aborted) {
+			reject(new Error("Aborted"));
+			return;
+		}
+		let child: ChildProcess;
+		try {
+			child = spawn(file, args, {
+				cwd: options.cwd,
+				detached: process.platform !== "win32",
+				stdio: ["ignore", "pipe", "ignore"],
+				windowsHide: true,
+			});
+		} catch (error) {
+			reject(error);
+			return;
+		}
+		const chunks: Buffer[] = [];
+		let bytes = 0;
+		let settled = false;
+		let terminating = false;
+		let timer: NodeJS.Timeout | undefined;
+		function cleanup() {
+			if (timer !== undefined) clearTimeout(timer);
+			signal?.removeEventListener("abort", onAbort);
+		}
+		function settle(action: () => void) {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			action();
+		}
+		function terminate(message: string) {
+			if (terminating || settled) return;
+			terminating = true;
+			const fail = () => settle(() => reject(new Error(message)));
+			void killProcessTree(child).then(fail, fail);
+		}
+		function onAbort() {
+			terminate("Aborted");
+		}
+		signal?.addEventListener("abort", onAbort, { once: true });
+		if (timeoutMs !== undefined) timer = setTimeout(() => terminate("Timed out"), timeoutMs);
+		child.stdout?.on("data", (chunk: Buffer) => {
+			bytes += chunk.length;
+			if (bytes > maxBuffer) terminate("Output exceeded maxBuffer");
+			else chunks.push(chunk);
+		});
+		child.on("error", (error) => settle(() => reject(error)));
+		child.on("close", (code, killedBy) => {
+			if (terminating) return;
+			if (code === 0) settle(() => resolve(Buffer.concat(chunks).toString("utf8")));
+			else
+				settle(() =>
+					reject(new Error(killedBy ? `Killed by ${killedBy}` : `Exited with code ${code}`)),
+				);
+		});
+	});
+}
 
 export function parseGitStats(stdout: string): GitStats {
 	let add = 0;
@@ -61,15 +150,14 @@ export async function readGitStats(
 	mode: FooterGitStatsMode,
 	signal?: AbortSignal,
 ): Promise<GitStats | undefined> {
-	const git = async (args: string[]) => {
-		const { stdout } = await execFileAsync("git", ["--no-optional-locks", ...args], {
-			cwd,
-			timeout: 2000,
-			maxBuffer: 16 * 1024 * 1024,
-			signal,
-		});
-		return stdout.trim();
-	};
+	const git = async (args: string[]) =>
+		(
+			await runProcess("git", ["--no-optional-locks", ...args], {
+				cwd,
+				timeoutMs: GIT_TIMEOUT_MS,
+				signal,
+			})
+		).trim();
 	try {
 		let base = "HEAD";
 		if (mode === "branch") {

@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, statSync, utimesSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { parseGitStatus, readGitStats } from "../extensions/feature/shell/git-stats.ts";
+import { parseGitStatus, readGitStats, runProcess } from "../extensions/feature/shell/git-stats.ts";
 import { repository } from "./helpers/git-repo.ts";
 
 test("working preserves HEAD-relative staged/unstaged net stats and excludes untracked files", async (t) => {
@@ -83,4 +92,88 @@ test("readGitStats does not refresh or lock .git/index", async (t) => {
 	const after = statSync(indexPath, { bigint: true });
 	assert.equal(after.ino, before.ino);
 	assert.equal(after.mtimeNs, before.mtimeNs);
+});
+
+test("runProcess kills grandchildren on timeout and on abort", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-footer-tree-"));
+	const script = join(dir, "parent.mjs");
+	const pidFile = join(dir, "grandchild.pid");
+	writeFileSync(
+		script,
+		[
+			'import { spawn } from "node:child_process";',
+			'import { writeFileSync } from "node:fs";',
+			'const grandchild = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });',
+			"writeFileSync(process.argv[2], String(grandchild.pid));",
+			"setInterval(() => {}, 1000);",
+			"",
+		].join("\n"),
+	);
+	const pids: number[] = [];
+	const alive = (pid: number) => {
+		try {
+			process.kill(pid, 0);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	const forceKill = (pid: number) => {
+		if (!alive(pid)) return;
+		if (process.platform === "win32") {
+			try {
+				execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"]);
+			} catch {}
+		} else {
+			try {
+				process.kill(pid, "SIGKILL");
+			} catch {}
+		}
+	};
+	t.after(async () => {
+		for (const pid of pids) forceKill(pid);
+		for (let attempt = 0; ; attempt++) {
+			try {
+				rmSync(dir, { recursive: true, force: true });
+				return;
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (attempt >= 5 || (code !== "EPERM" && code !== "EBUSY")) throw error;
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			}
+		}
+	});
+	const waitForGrandchild = async () => {
+		const deadline = Date.now() + 10000;
+		while (!existsSync(pidFile)) {
+			assert.ok(Date.now() < deadline, "grandchild pid file never appeared");
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		const pid = Number(readFileSync(pidFile, "utf8"));
+		assert.ok(Number.isInteger(pid) && pid > 0);
+		pids.push(pid);
+		return pid;
+	};
+	const assertDead = async (pid: number) => {
+		const deadline = Date.now() + 5000;
+		while (alive(pid)) {
+			assert.ok(Date.now() < deadline, `process ${pid} still alive`);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+	};
+	await assert.rejects(
+		runProcess(process.execPath, [script, pidFile], { timeoutMs: 300 }),
+		/Timed out/,
+	);
+	await assertDead(await waitForGrandchild());
+	rmSync(pidFile, { force: true });
+	const controller = new AbortController();
+	const query = runProcess(process.execPath, [script, pidFile], {
+		timeoutMs: 60000,
+		signal: controller.signal,
+	});
+	const abortedPid = await waitForGrandchild();
+	controller.abort();
+	await assert.rejects(query, /Aborted/);
+	await assertDead(abortedPid);
 });
