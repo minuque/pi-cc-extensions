@@ -38,7 +38,7 @@ import {
 	visibleFooterPluginTexts,
 	type FooterChipLayout,
 } from "./footer-layout.ts";
-import { createGitStatsRefresher, readGitStats, type GitStats } from "./git-stats.ts";
+import { createGitStatsRefresher, readGitStats, refreshGitIndex, type GitStats } from "./git-stats.ts";
 import { formatSessionTokenTotal, sessionEntryTokens } from "./session-tokens.ts";
 import { MCP_STATUS_KEY, buildMcpChip } from "./mcp-chip.ts";
 import { inputTextIndent } from "./prompt-editor.ts";
@@ -376,6 +376,7 @@ const createCustomFooterFactory =
 		const gitRefresher = createGitStatsRefresher({
 			getMode: () => config.footerGitStatsMode,
 			query: (mode, signal) => readGitStats(ctx.cwd, mode, signal),
+			onSlowQuery: () => void refreshGitIndex(ctx.cwd),
 			onChange: (next) => {
 				gitStats = next;
 				tui.requestRender();

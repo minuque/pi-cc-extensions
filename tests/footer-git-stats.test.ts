@@ -18,6 +18,7 @@ import {
 	hasTrackedChanges,
 	parseGitStatus,
 	readGitStats,
+	refreshGitIndex,
 	runProcess,
 } from "../extensions/feature/shell/git-stats.ts";
 import { repository } from "./helpers/git-repo.ts";
@@ -200,4 +201,13 @@ test("runProcess kills grandchildren on timeout and on abort", async (t) => {
 	controller.abort();
 	await assert.rejects(query, /Aborted/);
 	await assertDead(abortedPid);
+});
+
+test("refreshGitIndex clears stale stat entries so later lock-free scans stay cheap", async (t) => {
+	const { cwd, git } = repository(t);
+	const past = new Date(Date.now() - 3_600_000);
+	utimesSync(join(cwd, "source.txt"), past, past);
+	assert.equal(git("--no-optional-locks", "diff-files", "--name-only"), "source.txt");
+	await refreshGitIndex(cwd);
+	assert.equal(git("--no-optional-locks", "diff-files", "--name-only"), "");
 });

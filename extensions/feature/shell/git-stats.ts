@@ -202,10 +202,9 @@ export async function readGitStats(
 		}
 		// A dirty worktree in working mode needs the content diff; a clean one is already
 		// known to be +0 −0, so skip the expensive numstat pass. Branch mode always needs it.
-		const statusOut = await git(["status", "--porcelain", "--branch"]).catch(() => undefined);
+		const statusOut = await git(["status", "--porcelain", "--branch"]);
 		if (signal?.aborted) return undefined;
-		const needsNumstat =
-			mode === "branch" || statusOut === undefined || hasTrackedChanges(statusOut);
+		const needsNumstat = mode === "branch" || hasTrackedChanges(statusOut);
 		if (!needsNumstat) {
 			// A clean status still needs a real HEAD to compare against; unborn repositories hide stats.
 			await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
@@ -213,7 +212,7 @@ export async function readGitStats(
 		const numstat = needsNumstat ? await git(["diff-index", "-M", "--numstat", base, "--"]) : "";
 		if (signal?.aborted) return undefined;
 		const stats = parseGitStats(numstat);
-		const status = statusOut === undefined ? undefined : parseGitStatus(statusOut);
+		const status = parseGitStatus(statusOut);
 		return status ? { ...stats, status } : stats;
 	} catch {
 		// Non-repository, unborn HEAD, unrelated histories, timeout, etc.
@@ -221,11 +220,25 @@ export async function readGitStats(
 	}
 }
 
+const refreshingIndexes = new Set<string>();
+
+export function refreshGitIndex(cwd: string): Promise<void> {
+	if (refreshingIndexes.has(cwd)) return Promise.resolve();
+	refreshingIndexes.add(cwd);
+	return new Promise((resolve) => {
+		execFile("git", ["update-index", "-q", "--refresh"], { cwd, windowsHide: true }, () => {
+			refreshingIndexes.delete(cwd);
+			resolve();
+		});
+	});
+}
+
 /** Coalesce overlapping refreshes and reject stale results after a mode/branch change. */
 export function createGitStatsRefresher(options: {
 	getMode: () => FooterGitStatsMode;
 	query: (mode: FooterGitStatsMode, signal: AbortSignal) => Promise<GitStats | undefined>;
 	onChange: (stats: GitStats | undefined) => void;
+	onSlowQuery?: () => void;
 }): { refresh: (reset?: boolean) => void; dispose: () => void } {
 	let stats: GitStats | undefined;
 	let mode = options.getMode();
@@ -258,7 +271,9 @@ export function createGitStatsRefresher(options: {
 				if (!disposed && request === generation && queryMode === options.getMode()) publish(next);
 				running = false;
 				controller = undefined;
-				pausedUntil = Date.now() + backoffAfterQuery(Date.now() - startedAt);
+				const backoff = backoffAfterQuery(Date.now() - startedAt);
+				pausedUntil = Date.now() + backoff;
+				if (backoff > 0 && !disposed) options.onSlowQuery?.();
 				if (pending && !disposed) {
 					const reset = pendingReset;
 					pending = false;

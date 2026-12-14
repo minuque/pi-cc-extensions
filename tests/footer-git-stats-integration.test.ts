@@ -221,3 +221,30 @@ test("a poll arriving mid-query keeps the running result instead of discarding i
 	await tick();
 	assert.deepEqual(f.updates, [{ add: 2, del: 1 }]);
 });
+
+test("only slow queries ask for an index refresh", async (t) => {
+	t.mock.timers.enable({ apis: ["Date"] });
+	let slow = 0;
+	const requests: Array<ReturnType<typeof deferred>> = [];
+	const refresher = createGitStatsRefresher({
+		getMode: () => "working",
+		query: () => {
+			const request = deferred();
+			requests.push(request);
+			return request.promise;
+		},
+		onChange: () => {},
+		onSlowQuery: () => slow++,
+	});
+	t.after(() => refresher.dispose());
+	refresher.refresh();
+	t.mock.timers.tick(200);
+	requests[0].resolve({ add: 0, del: 0 });
+	await tick();
+	assert.equal(slow, 0);
+	refresher.refresh();
+	t.mock.timers.tick(1500);
+	requests[1].resolve({ add: 0, del: 0 });
+	await tick();
+	assert.equal(slow, 1);
+});
