@@ -13,7 +13,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { parseGitStatus, readGitStats, runProcess } from "../extensions/feature/shell/git-stats.ts";
+import {
+	backoffAfterQuery,
+	hasTrackedChanges,
+	parseGitStatus,
+	readGitStats,
+	runProcess,
+} from "../extensions/feature/shell/git-stats.ts";
 import { repository } from "./helpers/git-repo.ts";
 
 test("working preserves HEAD-relative staged/unstaged net stats and excludes untracked files", async (t) => {
@@ -80,6 +86,24 @@ test("parseGitStatus maps porcelain to Starship-style symbols", () => {
 	assert.equal(parseGitStatus("## feature...origin/feature [ahead 3, behind 2]\n"), "⇡3⇣2");
 	assert.equal(parseGitStatus("## feature...origin/feature [ahead 3]\n R a.txt"), "!⇡3");
 	assert.equal(parseGitStatus("## feature...origin/feature\n"), undefined);
+});
+
+test("hasTrackedChanges ignores the branch header and untracked files", () => {
+	assert.equal(hasTrackedChanges("## main...origin/main\n"), false);
+	assert.equal(hasTrackedChanges("## main\n?? new.txt\n"), false);
+	assert.equal(hasTrackedChanges("## main\n M a.txt\n"), true);
+	assert.equal(hasTrackedChanges("## main\nUU a.txt\n"), true);
+});
+
+test("slow queries back off proportionally and fast ones do not", () => {
+	assert.equal(backoffAfterQuery(0), 0);
+	assert.equal(backoffAfterQuery(999), 0);
+	for (let attempt = 0; attempt < 20; attempt++) {
+		const wait = backoffAfterQuery(2000);
+		assert.ok(wait >= 48_000 && wait <= 72_000, `unexpected 2s backoff ${wait}`);
+		const capped = backoffAfterQuery(600_000);
+		assert.ok(capped >= 240_000 && capped <= 300_000, `unexpected cap ${capped}`);
+	}
 });
 
 test("readGitStats does not refresh or lock .git/index", async (t) => {

@@ -5,6 +5,11 @@ export type GitStats = { add: number; del: number; status?: string };
 
 const GIT_TIMEOUT_MS = 2000;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+// A scan this slow is costing real CPU; wait longer before starting the next one.
+const SLOW_QUERY_MS = 1000;
+const BACKOFF_MIN_MS = 10_000;
+const BACKOFF_MAX_MS = 5 * 60_000;
+const BACKOFF_FACTOR = 30;
 const BRANCH_BASE_REFS = ["refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"];
 
 async function killProcessTree(child: ChildProcess): Promise<void> {
@@ -109,6 +114,27 @@ export function parseGitStats(stdout: string): GitStats {
 	return { add, del };
 }
 
+/** Any porcelain line other than the branch header or an untracked file. */
+export function hasTrackedChanges(stdout: string): boolean {
+	for (const line of stdout.split("\n")) {
+		if (!line || line.startsWith("## ") || line.startsWith("?? ")) continue;
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Space out scans in proportion to what they cost, so a slow repository is not
+ * retried every tick and several sessions do not pile onto the same disk.
+ * Jitter keeps sessions that started together from staying in lockstep.
+ */
+export function backoffAfterQuery(durationMs: number): number {
+	if (durationMs < SLOW_QUERY_MS) return 0;
+	const wait = Math.min(BACKOFF_MAX_MS, Math.max(BACKOFF_MIN_MS, durationMs * BACKOFF_FACTOR));
+	const jittered = Math.round(wait * (0.8 + Math.random() * 0.4));
+	return Math.min(BACKOFF_MAX_MS, Math.max(BACKOFF_MIN_MS, jittered));
+}
+
 const CONFLICT_CODES = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 
 /**
@@ -174,15 +200,20 @@ export async function readGitStats(
 			if (!baseCommit) return undefined;
 			base = await git(["merge-base", "HEAD", baseCommit]);
 		}
-		// One comparison includes committed + staged + unstaged net changes,
-		// without double-counting edits that are later reverted. Untracked files are excluded.
-		const [numstat, statusOut] = await Promise.all([
-			git(["diff-index", "-M", "--numstat", base, "--"]),
-			git(["status", "--porcelain", "--branch"]).catch(() => ""),
-		]);
+		// A dirty worktree in working mode needs the content diff; a clean one is already
+		// known to be +0 −0, so skip the expensive numstat pass. Branch mode always needs it.
+		const statusOut = await git(["status", "--porcelain", "--branch"]).catch(() => undefined);
+		if (signal?.aborted) return undefined;
+		const needsNumstat =
+			mode === "branch" || statusOut === undefined || hasTrackedChanges(statusOut);
+		if (!needsNumstat) {
+			// A clean status still needs a real HEAD to compare against; unborn repositories hide stats.
+			await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+		}
+		const numstat = needsNumstat ? await git(["diff-index", "-M", "--numstat", base, "--"]) : "";
 		if (signal?.aborted) return undefined;
 		const stats = parseGitStats(numstat);
-		const status = parseGitStatus(statusOut);
+		const status = statusOut === undefined ? undefined : parseGitStatus(statusOut);
 		return status ? { ...stats, status } : stats;
 	} catch {
 		// Non-repository, unborn HEAD, unrelated histories, timeout, etc.
@@ -201,6 +232,8 @@ export function createGitStatsRefresher(options: {
 	let generation = 0;
 	let running = false;
 	let pending = false;
+	let pendingReset = false;
+	let pausedUntil = 0;
 	let disposed = false;
 	let controller: AbortController | undefined;
 	const publish = (next: GitStats | undefined) => {
@@ -209,35 +242,51 @@ export function createGitStatsRefresher(options: {
 		stats = next;
 		options.onChange(next);
 	};
-	const refresh = (reset = false) => {
-		if (disposed) return;
-		const nextMode = options.getMode();
-		if (reset || mode !== nextMode) publish(undefined);
-		mode = nextMode;
-		const request = ++generation;
-		if (running) {
-			pending = true;
-			return;
-		}
+	const start = (queryMode: FooterGitStatsMode) => {
 		running = true;
+		const request = ++generation;
 		const queryController = new AbortController();
 		controller = queryController;
+		const startedAt = Date.now();
 		void (async () => {
 			let next: GitStats | undefined;
 			try {
-				next = await options.query(nextMode, queryController.signal);
+				next = await options.query(queryMode, queryController.signal);
 			} catch {
 				// Failed queries clear the old numbers rather than leaving a stale chip.
 			} finally {
-				if (!disposed && request === generation && nextMode === options.getMode()) publish(next);
+				if (!disposed && request === generation && queryMode === options.getMode()) publish(next);
 				running = false;
 				controller = undefined;
+				pausedUntil = Date.now() + backoffAfterQuery(Date.now() - startedAt);
 				if (pending && !disposed) {
+					const reset = pendingReset;
 					pending = false;
-					refresh();
+					pendingReset = false;
+					refresh(reset);
 				}
 			}
 		})();
+	};
+	const refresh = (reset = false) => {
+		if (disposed) return;
+		const nextMode = options.getMode();
+		const changed = reset || mode !== nextMode;
+		if (changed) {
+			publish(undefined);
+			pausedUntil = 0;
+		}
+		mode = nextMode;
+		if (running) {
+			pending = true;
+			pendingReset ||= reset;
+			// A mode change or explicit reset supersedes the query that is already running.
+			if (changed) generation++;
+			return;
+		}
+		// A slow scan already borrowed the disk; wait it out instead of retrying on every tick.
+		if (!changed && Date.now() < pausedUntil) return;
+		start(nextMode);
 	};
 	return {
 		refresh,
