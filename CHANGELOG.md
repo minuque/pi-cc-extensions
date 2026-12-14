@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.27]
+
+### 修复 / Fixed
+
+- Windows 下底栏 Git 查询超时后残留的扫描进程不再堆积：超时与取消都会整树终止子进程。（#115，by @zfh18）
+  On Windows, scans left behind by a timed-out footer Git query no longer pile up: timeouts and aborts now terminate the whole process tree. (#115, by @zfh18)
+- 底栏 Git 轮询按查询耗时退避并加抖动，working 模式下干净工作区跳过内容 diff，多会话不再同步重扫、持续占用 CPU。（#115，by @zfh18）
+  Footer Git polling backs off with query cost and jitter, a clean worktree in working mode skips the content diff, and multiple sessions stop rescanning in lockstep and burning CPU. (#115, by @zfh18)
+
 ## [1.0.26]
 
 ### 修复 / Fixed
