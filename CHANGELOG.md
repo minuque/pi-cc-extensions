@@ -8,6 +8,8 @@
   On Windows, scans left behind by a timed-out footer Git query no longer pile up: timeouts and aborts now terminate the whole process tree. (#115, by @zfh18)
 - 底栏 Git 轮询按查询耗时退避并加抖动，working 模式下干净工作区跳过内容 diff，多会话不再同步重扫、持续占用 CPU。（#115，by @zfh18）
   Footer Git polling backs off with query cost and jitter, a clean worktree in working mode skips the content diff, and multiple sessions stop rescanning in lockstep and burning CPU. (#115, by @zfh18)
+- 底栏 Git 慢查询后自动刷新索引缓存，后续轮询恢复流畅；status 超时不再追加 diff 扫描。（#115，by @zfh18）
+  After a slow footer Git query, the index cache refreshes automatically so later polls stay fast; a status timeout no longer triggers a follow-up diff scan. (#115, by @zfh18)
 
 ## [1.0.26]
 
