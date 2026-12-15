@@ -38,7 +38,12 @@ import {
 	visibleFooterPluginTexts,
 	type FooterChipLayout,
 } from "./footer-layout.ts";
-import { createGitStatsRefresher, readGitStats, refreshGitIndex, type GitStats } from "./git-stats.ts";
+import {
+	createGitStatsRefresher,
+	readGitStats,
+	refreshGitIndex,
+	type GitStats,
+} from "./git-stats.ts";
 import { formatSessionTokenTotal, sessionEntryTokens } from "./session-tokens.ts";
 import { MCP_STATUS_KEY, buildMcpChip } from "./mcp-chip.ts";
 import { inputTextIndent } from "./prompt-editor.ts";
