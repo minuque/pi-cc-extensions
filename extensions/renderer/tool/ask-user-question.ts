@@ -144,10 +144,6 @@ export function askUserExpandedBody(result: any): string {
 	return parts.join("\n\n");
 }
 
-/**
- * 折叠态结果组件。只有最后一行是展开入口；行本身很便宜，不自己缓存
- * （settled 卡另有整行 paint 缓存）。hover 状态在 render() 内取。
- */
 export function createAskUserResultComponent(options: {
 	result: any;
 	theme: any;
@@ -155,17 +151,30 @@ export function createAskUserResultComponent(options: {
 	isHovered?: () => boolean;
 }): any {
 	const { result, theme, isError } = options;
+	let cachedWidth: number | undefined;
+	let cachedHovered: boolean | undefined;
+	let cachedLines: string[] | undefined;
 	return {
 		render(width: number): string[] {
-			return askUserCollapsedLines({
+			const hovered = options.isHovered?.() ?? false;
+			if (cachedLines && cachedWidth === width && cachedHovered === hovered) {
+				return cachedLines;
+			}
+			const lines = askUserCollapsedLines({
 				result,
 				theme,
 				isError,
 				width,
-				hovered: options.isHovered?.() ?? false,
+				hovered,
 			});
+			cachedWidth = width;
+			cachedHovered = hovered;
+			cachedLines = lines;
+			return lines;
 		},
-		invalidate(): void {},
+		invalidate(): void {
+			cachedLines = undefined;
+		},
 		isCollapsedHintLine(plainLine: string): boolean {
 			return /(click to show more|to show more)\s*$/.test(stripAnsi(plainLine));
 		},

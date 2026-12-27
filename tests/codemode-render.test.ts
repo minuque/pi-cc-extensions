@@ -401,3 +401,33 @@ test("单工具卡：子调用树线与标题勾对齐", () => {
 		config.mode = previousMode;
 	}
 });
+
+test("createCodemodeResultComponent：settled 按 width 与 hovered 缓存，invalidate 清缓存，running 不缓存", () => {
+	let hovered = false;
+	const settled = createCodemodeResultComponent({
+		result: result(),
+		theme,
+		running: false,
+		isError: false,
+		isHovered: () => hovered,
+	});
+	const first = settled.render(100);
+	assert.equal(settled.render(100), first);
+	hovered = true;
+	const hoveredLines = settled.render(100);
+	assert.notEqual(hoveredLines, first);
+	assert.equal(settled.render(100), hoveredLines);
+	const narrowLines = settled.render(60);
+	assert.notEqual(narrowLines, hoveredLines);
+	settled.invalidate();
+	assert.notEqual(settled.render(60), narrowLines);
+
+	const running = createCodemodeResultComponent({
+		result: result(),
+		theme,
+		running: true,
+		isError: false,
+	});
+	const runFirst = running.render(100);
+	assert.notEqual(running.render(100), runFirst);
+});

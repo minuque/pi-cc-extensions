@@ -270,3 +270,23 @@ test("分组折叠行报问题指向回答", () => {
 		hooks.shutdown();
 	}
 });
+
+test("createAskUserResultComponent：按 width 与 hovered 缓存，invalidate 清缓存", () => {
+	let hovered = false;
+	const component = createAskUserResultComponent({
+		result: answered,
+		theme,
+		isError: false,
+		isHovered: () => hovered,
+	});
+	const first = component.render(120);
+	assert.equal(component.render(120), first);
+	hovered = true;
+	const hoveredLines = component.render(120);
+	assert.notEqual(hoveredLines, first);
+	assert.equal(component.render(120), hoveredLines);
+	const narrowLines = component.render(80);
+	assert.notEqual(narrowLines, hoveredLines);
+	component.invalidate();
+	assert.notEqual(component.render(80), narrowLines);
+});
