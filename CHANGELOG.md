@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.28]
+
+### 体验优化 / Improvements
+
+- 折叠后的 codemode 与 ask_user_question 输出改为缓存，渲染更流畅。（#117，by @Piotr-Adamm）
+  Collapsed codemode and ask_user_question output is now cached, so rendering stays smooth. (#117, by @Piotr-Adamm)
+
+### 修复 / Fixed
+
+- 修复 Pi-Bolt 下紧凑模式因重入导致的栈溢出崩溃。（#118，by @unclejobs-ai）
+  Fixed a stack-overflow crash in compact mode under Pi-Bolt caused by re-entry. (#118, by @unclejobs-ai)
+
 ## [1.0.27]
 
 ### 修复 / Fixed
