@@ -17,9 +17,11 @@ export function walkComponentTree(root: any, visitor: (value: any) => boolean | 
 			return;
 		}
 		if (visitor(value) === false) return;
-		const children = value.children;
-		if (Array.isArray(children)) {
-			for (const child of children) visit(child);
+		if (value.isHoldingBack !== true) {
+			const children = value.children;
+			if (Array.isArray(children)) {
+				for (const child of children) visit(child);
+			}
 		}
 		try {
 			const mounted = value.getMountedRoots?.();

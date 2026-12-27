@@ -1285,6 +1285,75 @@ export function installCompactMode(deps: CompactModeInstallDeps): CompactModeHoo
 	let uiRef: { requestRender?: (force?: boolean) => void } | undefined;
 	let idleRef: (() => boolean) | undefined = deps.isIdle;
 	let roundTickTimer: ReturnType<typeof setInterval> | undefined;
+	const childrenReadGuard = new WeakSet<object>();
+	const deferredRounds = new Set<CompactRound>();
+	let deferredRebuildPending = false;
+	let deferredFlushScheduled = false;
+	let inDeferredFlush = false;
+
+	const isDeferredContainer = (value: any): boolean =>
+		Boolean(
+			value &&
+				typeof value === "object" &&
+				(value.isHoldingBack === true || childrenReadGuard.has(value)),
+		);
+
+	const safeChildrenOf = (container: any): any[] | undefined => {
+		if (!container || typeof container !== "object" || isDeferredContainer(container)) {
+			return undefined;
+		}
+		childrenReadGuard.add(container);
+		try {
+			const children = container.children;
+			return Array.isArray(children) ? children : undefined;
+		} finally {
+			childrenReadGuard.delete(container);
+		}
+	};
+
+	const scheduleDeferredFlush = (): void => {
+		if (deferredFlushScheduled || inDeferredFlush || !patch.active) return;
+		deferredFlushScheduled = true;
+		queueMicrotask(() => {
+			deferredFlushScheduled = false;
+			if (!patch.active || config.mode !== "compact") {
+				deferredRounds.clear();
+				deferredRebuildPending = false;
+				return;
+			}
+			inDeferredFlush = true;
+			try {
+				if (deferredRebuildPending) {
+					deferredRebuildPending = false;
+					deferredRounds.clear();
+					resetRounds();
+					patch.assertAssistantOwnership();
+					refreshTrackedComponents();
+					sweepOrphanTails();
+					settleTrailingRound();
+					requestRender();
+					return;
+				}
+				const rounds = [...deferredRounds];
+				deferredRounds.clear();
+				const live = new Set(allRounds());
+				let changed = false;
+				for (const round of rounds) {
+					if (!live.has(round)) continue;
+					renderRound(round);
+					changed = true;
+				}
+				if (changed) requestRender();
+			} finally {
+				inDeferredFlush = false;
+			}
+		});
+	};
+
+	const scheduleDeferredRound = (round: CompactRound): void => {
+		deferredRounds.add(round);
+		scheduleDeferredFlush();
+	};
 
 	/** 本进程见过的回合：活动回合、本次 pass 建起的、收尾静默期的、还挂着尾行的。 */
 	const allRounds = (): CompactRound[] => {
@@ -1578,39 +1647,54 @@ export function installCompactMode(deps: CompactModeInstallDeps): CompactModeHoo
 		return false;
 	};
 
-	/**
-	 * anchor 所在的 transcript 容器（pi chatContainer）。
-	 * 优先走分组补丁在 addChild 时挂的父指针；没有则沿 tui 组件树找直属父容器。
-	 */
-	const tailContainerOf = (anchor: any): any => {
-		const keyed = anchor?.[TOOL_GROUPING_PARENT_KEY];
-		if (keyed && Array.isArray(keyed.children) && keyed.children.includes(anchor)) {
-			return keyed;
+	type ContainerLookup =
+		| { status: "found"; container: any }
+		| { status: "deferred" }
+		| { status: "missing" };
+
+	const findContainerState = (target: any, keyed?: any): ContainerLookup => {
+		if (keyed && typeof keyed === "object") {
+			if (isDeferredContainer(keyed)) return { status: "deferred" };
+			if (safeChildrenOf(keyed)?.includes(target)) return { status: "found", container: keyed };
 		}
 		let found: any;
+		let deferred = false;
 		walkComponentTree(getToolMouseTui(), (value: any) => {
 			if (found) return false;
-			if (Array.isArray(value?.children) && value.children.includes(anchor)) {
+			if (isDeferredContainer(value)) {
+				deferred = true;
+				return false;
+			}
+			if (safeChildrenOf(value)?.includes(target)) {
 				found = value;
 				return false;
 			}
 			return undefined;
 		});
-		return found;
+		if (found) return { status: "found", container: found };
+		return deferred ? { status: "deferred" } : { status: "missing" };
 	};
 
-	/** 组件在树里的直属父容器。TUI 切换/reparent 后缓存的 container 会过期。 */
-	const containerOfHost = (host: any): any => {
-		let found: any;
-		walkComponentTree(getToolMouseTui(), (value: any) => {
-			if (found) return false;
-			if (Array.isArray(value?.children) && value.children.includes(host)) {
-				found = value;
-				return false;
-			}
-			return undefined;
-		});
-		return found;
+	const tailContainerStateOf = (anchor: any): ContainerLookup =>
+		findContainerState(anchor, anchor?.[TOOL_GROUPING_PARENT_KEY]);
+
+	const hostContainerStateOf = (host: any): ContainerLookup => findContainerState(host);
+
+	const tailHostContainerState = (tail: MountedRoundTail): ContainerLookup => {
+		const cached = tail.container;
+		if (cached && typeof cached === "object") {
+			if (isDeferredContainer(cached)) return { status: "deferred" };
+			if (safeChildrenOf(cached)?.includes(tail.host))
+				return { status: "found", container: cached };
+		}
+		return hostContainerStateOf(tail.host);
+	};
+
+	const removeTailHost = (tail: MountedRoundTail): boolean => {
+		const state = tailHostContainerState(tail);
+		if (state.status === "deferred") return false;
+		if (state.status === "found") state.container?.removeChild?.(tail.host);
+		return true;
 	};
 
 	/** 回合成员判定：本回合的 assistant 组件，或归属本回合的工具（含分组容器）。 */
@@ -1641,9 +1725,10 @@ export function installCompactMode(deps: CompactModeInstallDeps): CompactModeHoo
 	 * 组件还没挂进容器时判断不了，按不隔开处理（会话重放的 refresh 会再求值一次）。
 	 */
 	const crossesUserMessage = (round: CompactRound, component: any): boolean => {
-		const container = tailContainerOf(round.anchor);
-		const children = container?.children;
-		if (!Array.isArray(children)) return false;
+		const state = tailContainerStateOf(round.anchor);
+		if (state.status !== "found") return false;
+		const children = safeChildrenOf(state.container);
+		if (!children) return false;
 		const index = children.indexOf(component);
 		if (index < 0) return false;
 		const isMember = roundMemberMatcher(round);
@@ -1666,16 +1751,6 @@ export function installCompactMode(deps: CompactModeInstallDeps): CompactModeHoo
 		const joinable = joinableActiveRound(component);
 		if (!joinable && activeRound) finishRound(activeRound, message?.timestamp);
 		return joinable ?? createRound(component, message);
-	};
-
-	/** 尾行实际所在容器；缓存的 container 过期时按树找回来。 */
-	const tailHostContainer = (tail: MountedRoundTail): any =>
-		containerOfHost(tail.host) ??
-		(tail.container?.children?.includes?.(tail.host) === true ? tail.container : undefined);
-
-	/** 摘尾行：按实际所在容器摘，避免缓存过期时摘了个空、行留在树上。 */
-	const removeTailHost = (tail: MountedRoundTail): void => {
-		tailHostContainer(tail)?.removeChild?.(tail.host);
 	};
 
 	const ensureTailHost = (round: CompactRound): MountedRoundTail => {
@@ -1752,13 +1827,30 @@ export function installCompactMode(deps: CompactModeInstallDeps): CompactModeHoo
 	const syncTailPosition = (round: CompactRound): void => {
 		const tail = round.tail;
 		if (!tail?.host) return;
-		const container =
-			tail.container?.children?.includes?.(round.anchor) === true
-				? tail.container
-				: tailContainerOf(round.anchor);
-		if (!container || !Array.isArray(container.children)) return;
+		let container: any;
+		const cached = tail.container;
+		if (cached && typeof cached === "object") {
+			if (isDeferredContainer(cached)) {
+				scheduleDeferredRound(round);
+				return;
+			}
+			if (safeChildrenOf(cached)?.includes(round.anchor)) container = cached;
+		}
+		if (!container) {
+			const state = tailContainerStateOf(round.anchor);
+			if (state.status === "deferred") {
+				scheduleDeferredRound(round);
+				return;
+			}
+			if (state.status !== "found") return;
+			container = state.container;
+		}
+		const children = safeChildrenOf(container);
+		if (!children) {
+			scheduleDeferredRound(round);
+			return;
+		}
 		tail.container = container;
-		const children = container.children as any[];
 		const ids = roundToolCallIds(round);
 		const live = roundLive(round);
 		const isMember = roundMemberMatcher(round);
@@ -1823,8 +1915,11 @@ export function installCompactMode(deps: CompactModeInstallDeps): CompactModeHoo
 	const unmountRoundTail = (round: CompactRound): void => {
 		const tail = round.tail;
 		if (!tail) return;
+		if (!removeTailHost(tail)) {
+			scheduleDeferredRound(round);
+			return;
+		}
 		round.tail = undefined;
-		removeTailHost(tail);
 		mountedTails.delete(tail);
 		if (tailByAnchor.get(round.anchor) === tail) tailByAnchor.delete(round.anchor);
 	};
@@ -1913,8 +2008,12 @@ export function installCompactMode(deps: CompactModeInstallDeps): CompactModeHoo
 	 * contentContainer——与旧行为一致。
 	 */
 	const mountRoundTail = (round: CompactRound, makeParts: (identity: any) => any[]): void => {
-		if (!tailContainerOf(round.anchor)) {
-			// anchor 不在任何容器里（独立渲染/未挂载）：退回 anchor 内部，与旧行为一致。
+		const state = tailContainerStateOf(round.anchor);
+		if (state.status === "deferred") {
+			scheduleDeferredRound(round);
+			return;
+		}
+		if (state.status === "missing") {
 			unmountRoundTail(round);
 			for (const part of makeParts(round.anchor)) {
 				round.anchor?.contentContainer?.addChild?.(part);
@@ -2100,7 +2199,8 @@ export function installCompactMode(deps: CompactModeInstallDeps): CompactModeHoo
 			// 展开内容留在摘要行那个位置：回合最后一个成员（含 write/edit）之后。
 			// 放进 anchor 内部会跳到回合起点，盖到中间的 write/edit 上面。
 			// anchor 未挂进 transcript 时没有这个位置，退回 anchor 内部。
-			const mounted = Boolean(tailContainerOf(round.anchor));
+			const containerState = tailContainerStateOf(round.anchor);
+			const mounted = containerState.status === "found";
 			const toolsById = new Map<string, any>();
 			for (const tool of trackedToolComponents) {
 				if (typeof tool?.toolCallId === "string") toolsById.set(tool.toolCallId, tool);
@@ -2219,7 +2319,9 @@ export function installCompactMode(deps: CompactModeInstallDeps): CompactModeHoo
 			flushPanel();
 			// anchorChildren 只剩面板件（spacer+panelBoundSpacer 都是 childAtRow 组件）：
 			// 面板挂回摘要行原位，text 已在各自组件上。
-			if (mounted) {
+			if (containerState.status === "deferred") {
+				scheduleDeferredRound(round);
+			} else if (mounted) {
 				if (anchorChildren.length > 0) mountRoundTail(round, () => anchorChildren);
 				else unmountRoundTail(round);
 			} else {
@@ -2285,7 +2387,10 @@ export function installCompactMode(deps: CompactModeInstallDeps): CompactModeHoo
 				const anchor = round.anchor;
 				if (!anchor || tailByAnchor.get(anchor) === tail) continue;
 			}
-			removeTailHost(tail);
+			if (!removeTailHost(tail)) {
+				if (round) scheduleDeferredRound(round);
+				continue;
+			}
 			mountedTails.delete(tail);
 			if (round?.anchor && tailByAnchor.get(round.anchor) === tail) {
 				tailByAnchor.delete(round.anchor);
@@ -2306,14 +2411,19 @@ export function installCompactMode(deps: CompactModeInstallDeps): CompactModeHoo
 		// 一致；同 anchor 重建回合时 ensureTailHost 去重摘除），非 compact 摘掉，
 		// 别把紧凑摘要带进 default 渲染。
 		for (const tail of [...mountedTails]) {
-			const container = tailHostContainer(tail);
-			if (!container) {
+			const state = tailHostContainerState(tail);
+			if (state.status === "deferred") {
+				deferredRebuildPending = true;
+				scheduleDeferredFlush();
+				continue;
+			}
+			if (state.status !== "found") {
 				mountedTails.delete(tail);
 				continue;
 			}
-			tail.container = container;
+			tail.container = state.container;
 			if (config.mode === "compact") continue;
-			container.removeChild(tail.host);
+			state.container.removeChild(tail.host);
 			mountedTails.delete(tail);
 			if (tail.round?.tail === tail) tail.round.tail = undefined;
 			if (tail.round?.anchor && tailByAnchor.get(tail.round.anchor) === tail) {

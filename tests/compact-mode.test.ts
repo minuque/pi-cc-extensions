@@ -4086,3 +4086,120 @@ test("compact：agent_end 收尾后立即收拢并归位，无需等静默期或
 		restore();
 	}
 });
+
+test("compact：isHoldingBack 惰性容器不读取 children、不误退回 anchor，解除后 microtask 挂载尾行", async () => {
+	const { hooks, restore } = installHooks();
+	const backing: any[] = [];
+	let holdingBack = true;
+	let childrenReads = 0;
+	let renders = 0;
+	const lazyChat: any = {
+		get isHoldingBack() {
+			return holdingBack;
+		},
+		get children() {
+			childrenReads++;
+			return backing;
+		},
+		addChild(child: any) {
+			backing.push(child);
+		},
+		removeChild(child: any) {
+			const idx = backing.indexOf(child);
+			if (idx >= 0) backing.splice(idx, 1);
+		},
+	};
+	setToolMouseTui({
+		children: [lazyChat],
+		requestRender: () => {
+			renders++;
+		},
+	});
+	hooks.sync({ ui: { getToolsExpanded: () => false } });
+	try {
+		const msg = {
+			role: "assistant",
+			timestamp: 1,
+			stopReason: "toolUse",
+			content: [{ type: "toolCall", id: "b1", name: "bash", arguments: { command: "echo hi" } }],
+		};
+		const a1 = new AssistantMessageComponent(msg as any, true) as any;
+		const b1 = tool("bash", "b1", { command: "echo hi" });
+		backing.push(a1, b1);
+		a1.updateContent(msg as any, false);
+		assert.equal(childrenReads, 0);
+		assert.equal(a1.contentContainer.children.length, 0);
+		assert.equal(
+			backing.some((child: any) => isCompactRoundTail(child)),
+			false,
+		);
+
+		holdingBack = false;
+		await new Promise<void>((resolve) => queueMicrotask(resolve));
+		assert.ok(childrenReads > 0);
+		assert.equal(a1.contentContainer.children.length, 0);
+		assert.ok(backing.some((child: any) => isCompactRoundTail(child)));
+		assert.ok(renders > 0);
+
+		holdingBack = true;
+		const readsBeforeExpand = childrenReads;
+		a1.expanded = true;
+		a1.updateContent(msg as any, false);
+		assert.equal(childrenReads, readsBeforeExpand);
+		assert.equal(a1.contentContainer.children.length, 0);
+		holdingBack = false;
+		await new Promise<void>((resolve) => queueMicrotask(resolve));
+		assert.ok(childrenReads > readsBeforeExpand);
+		assert.equal(a1.contentContainer.children.length, 0);
+		assert.ok(backing.some((child: any) => isCompactRoundTail(child)));
+	} finally {
+		setToolMouseTui(null);
+		restore();
+	}
+});
+
+test("compact：无 isHoldingBack 但 children getter 同步重入 updateContent 时不栈溢出", async () => {
+	const { hooks, restore } = installHooks();
+	const backing: any[] = [];
+	const msg = {
+		role: "assistant",
+		timestamp: 1,
+		stopReason: "toolUse",
+		content: [{ type: "toolCall", id: "b1", name: "bash", arguments: { command: "echo hi" } }],
+	};
+	const a1 = new AssistantMessageComponent(msg as any, true) as any;
+	const b1 = tool("bash", "b1", { command: "echo hi" });
+	backing.push(a1, b1);
+	let reentered = false;
+	const reentryChat: any = {
+		get children() {
+			if (!reentered) {
+				reentered = true;
+				a1.updateContent(msg as any, false);
+			}
+			return backing;
+		},
+		addChild(child: any) {
+			backing.push(child);
+		},
+		removeChild(child: any) {
+			const idx = backing.indexOf(child);
+			if (idx >= 0) backing.splice(idx, 1);
+		},
+	};
+	setToolMouseTui({
+		children: [reentryChat],
+		requestRender() {},
+	});
+	hooks.sync({ ui: { getToolsExpanded: () => false } });
+	try {
+		a1.updateContent(msg as any, false);
+		assert.equal(reentered, true);
+		await new Promise<void>((resolve) => queueMicrotask(resolve));
+		assert.equal(a1.contentContainer.children.length, 0);
+		assert.ok(backing.some((child: any) => isCompactRoundTail(child)));
+	} finally {
+		setToolMouseTui(null);
+		restore();
+	}
+});
